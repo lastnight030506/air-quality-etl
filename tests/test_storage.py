@@ -93,6 +93,38 @@ def test_write_is_idempotent(tmp_path):
     assert first == second == 3
 
 
+def test_weather_null_rewrite_does_not_erase_stored_values(tmp_path):
+    """REGRESSION: an empty/partial weather frame nulled previously good data.
+
+    `_upsert` replaced the whole row, so a run where Open-Meteo returned nothing
+    turned a stored 28.0 C into null — row count unchanged, content destroyed.
+    """
+    from datetime import UTC, datetime
+
+    hour = datetime(2026, 11, 20, tzinfo=UTC)
+
+    def weather(temp):
+        return pl.DataFrame(
+            {
+                "city": ["hanoi"],
+                "hour_utc": [hour],
+                "temperature_2m": [temp],
+                "relative_humidity_2m": [70.0],
+                "wind_speed_10m": [2.0],
+                "precipitation": [0.0],
+            }
+        )
+
+    storage.write_weather(weather(28.0), root=tmp_path)
+    storage.write_weather(weather(None), root=tmp_path)
+    stored = storage.read_weather(root=tmp_path).row(0, named=True)
+    assert stored["temperature_2m"] == 28.0
+
+    # A genuine update must still overwrite.
+    storage.write_weather(weather(30.5), root=tmp_path)
+    assert storage.read_weather(root=tmp_path).row(0, named=True)["temperature_2m"] == 30.5
+
+
 def test_duckdb_view_reads_partitions(tmp_path):
     """duck_conn must expose a queryable view over the parquet files."""
     from datetime import datetime

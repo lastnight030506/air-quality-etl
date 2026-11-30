@@ -27,20 +27,42 @@ def _month_end(month: str) -> date:
     return date(year, mon, calendar.monthrange(year, mon)[1])
 
 
-def _upsert(path: Path, new: pl.DataFrame, key: list[str]) -> None:
-    """Concat with whatever the file already holds, newest row wins per key."""
+def _upsert(path: Path, new: pl.DataFrame, key: list[str], *, fill_nulls: bool = False) -> None:
+    """Concat with whatever the file already holds.
+
+    `fill_nulls=False` (curated): newest row wins outright — a re-fetched hour is
+    a complete authoritative record, so its nulls are the new truth.
+
+    `fill_nulls=True` (weather): a column takes the newest NON-NULL value, falling
+    back to what was already stored. Open-Meteo returns a partial or empty frame
+    on some runs, and replacing the row outright turned a stored 28.0 C into
+    null — idempotent in row count, destructive in content.
+    """
     if path.exists():
         old = pl.read_parquet(path)
         frame = pl.concat([old.select(new.columns), new], how="vertical")
     else:
         frame = new
-    frame.unique(subset=key, keep="last").sort(key).write_parquet(
-        path, compression="zstd"
+
+    if not fill_nulls:
+        frame.unique(subset=key, keep="last").sort(key).write_parquet(
+            path, compression="zstd"
+        )
+        return
+
+    value_cols = [c for c in new.columns if c not in key]
+    merged = (
+        frame.with_row_index("_seq")
+        .sort("_seq")
+        .group_by(key, maintain_order=True)
+        .agg([pl.col(c).drop_nulls().last().alias(c) for c in value_cols])
+        .select(new.columns)
     )
+    merged.sort(key).write_parquet(path, compression="zstd")
 
 
 def _write_parts(
-    df: pl.DataFrame, root: Path, kind: str, key: list[str]
+    df: pl.DataFrame, root: Path, kind: str, key: list[str], *, fill_nulls: bool = False
 ) -> list[Path]:
     if df.is_empty():
         return []
@@ -51,7 +73,7 @@ def _write_parts(
     ).items():
         path = root / kind / f"city={city}" / f"part-{month}.parquet"
         path.parent.mkdir(parents=True, exist_ok=True)
-        _upsert(path, part.drop("_part"), key)
+        _upsert(path, part.drop("_part"), key, fill_nulls=fill_nulls)
         written.append(path)
     return sorted(written)
 
@@ -67,7 +89,7 @@ def write_weather(df: pl.DataFrame, root: Path = DEFAULT_ROOT) -> list[Path]:
     frame = df.select(
         [pl.col(name).cast(dtype) for name, dtype in WEATHER_SCHEMA.items()]
     )
-    return _write_parts(frame, root, "weather", ["city", "hour_utc"])
+    return _write_parts(frame, root, "weather", ["city", "hour_utc"], fill_nulls=True)
 
 
 def fetch(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> pl.DataFrame:

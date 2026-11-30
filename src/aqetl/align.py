@@ -30,9 +30,16 @@ def openaq_hour_start(stamp_utc: datetime) -> datetime:
 
 
 def openaq_hour_start_from_period(from_utc: datetime | None, to_utc: datetime) -> datetime:
-    """Prefer the explicit period start; fall back to shifting the end stamp."""
+    """The hour the payload describes, truncated to the hour start.
+
+    `datetimeFrom` is usually on the hour, but a partial-coverage aggregate can
+    start mid-hour (02:37). Downstream keys on whole hours — the gap spine and
+    the curated unique key — so an untruncated 02:37 becomes a row that counts as
+    received yet matches no expected hour and contributes to no mean. Truncating
+    rounds it down onto the hour it belongs to.
+    """
     if from_utc is not None:
-        return from_utc
+        return from_utc.replace(minute=0, second=0, microsecond=0)
     return openaq_hour_start(to_utc)
 
 

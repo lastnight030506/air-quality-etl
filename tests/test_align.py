@@ -32,6 +32,19 @@ def test_absent_period_falls_back_to_shifting():
     )
 
 
+def test_off_hour_period_start_is_truncated_to_the_hour():
+    """REGRESSION: a 02:37 aggregate became a row matching no expected hour.
+
+    It counted as received in station_qc but was dropped by the on-the-hour
+    spine, so the data vanished while coverage reported it as delivered.
+    """
+    start = datetime(2026, 11, 1, 2, 37, 30, tzinfo=UTC)
+    end = datetime(2026, 11, 1, 3, 7, 30, tzinfo=UTC)
+    assert align.openaq_hour_start_from_period(start, end) == datetime(
+        2026, 11, 1, 2, 0, tzinfo=UTC
+    )
+
+
 def test_openmeteo_local_becomes_utc_start_of_same_hour():
     """Open-Meteo '03:00' is local ICT (UTC+7) and starts that hour -> 20:00Z prior day."""
     assert align.openmeteo_local_to_utc("2026-11-01T03:00") == datetime(

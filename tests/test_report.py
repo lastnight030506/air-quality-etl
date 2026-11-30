@@ -17,8 +17,15 @@ TODAY = date(2026, 11, 20)
 
 
 def _seed(root, values: dict[int, float], days: int = 12, parameter: str = "pm25"):
-    """One station, one reading per hour, `values` mapping hour offset -> value."""
-    start = datetime.combine(TODAY - timedelta(days=days - 1), datetime.min.time(), tzinfo=UTC)
+    """One station, one reading per hour, `values` mapping hour offset -> value.
+
+    Seeded on local (ICT) midnights: the report windows are ICT calendar days, so
+    a UTC-midnight seed would leave the first local day only 17 hours long and
+    silently drop it from every count.
+    """
+    start = datetime.combine(
+        TODAY - timedelta(days=days - 1), datetime.min.time(), tzinfo=report.ICT
+    ).astimezone(UTC)
     rows = []
     for hour in range(days * 24):
         value = values.get(hour, 10.0)
@@ -178,3 +185,38 @@ def test_parameter_without_a_24h_limit_does_not_crash_the_readme(tmp_path):
     readme.write_text("<!-- RESULTS:START -->\n<!-- RESULTS:END -->\n")
     assert report.update_readme(tmp_path, readme, today=TODAY) is True
     assert "not regulated" in readme.read_text()
+
+
+def test_days_are_bucketed_in_vietnam_time_not_utc(tmp_path):
+    """REGRESSION: days were UTC dates, so every 24 h mean ran 07:00-07:00 ICT.
+
+    A reading at 17:00Z belongs to the NEXT local day (00:00 ICT), and one at
+    16:00Z is the last hour of the current local day. Bucketing by the UTC date
+    merged the two, so a 24 h mean compared against QCVN was built from the
+    wrong 24 hours.
+    """
+    base = datetime(TODAY.year, TODAY.month, TODAY.day, 16, tzinfo=UTC)
+
+    def row(hour_utc, value):
+        return {
+            "city": "hanoi", "station_id": 1, "station_name": "S", "sensor_id": 9,
+            "parameter": "pm25", "hour_utc": hour_utc,
+            "value_raw": value, "unit": "µg/m³", "unit_factor": 1.0, "value_ugm3": value,
+            "coverage_pct": 100.0, "qc_negative": False, "qc_impossible": False,
+            "qc_stuck": False, "qc_spike": False, "qc_missing": False, "qc_flags": 0,
+            "value_clean": value,
+        }
+
+    storage.write_curated(
+        pl.DataFrame(
+            # 16:00Z on TODAY = 23:00 ICT TODAY; 17:00Z = 00:00 ICT the next day.
+            [row(base, 10.0), row(base + timedelta(hours=1), 40.0)],
+            schema=schema.CURATED_SCHEMA,
+        ),
+        root=tmp_path,
+    )
+
+    daily = report.build_daily(tmp_path, days=2, today=TODAY + timedelta(days=1))
+    got = {r["date"]: r["mean_ugm3"] for r in daily.iter_rows(named=True)}
+    assert got[TODAY] == pytest.approx(10.0)
+    assert got[TODAY + timedelta(days=1)] == pytest.approx(40.0)

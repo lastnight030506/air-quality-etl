@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import duckdb
 import polars as pl
@@ -19,8 +20,17 @@ from .config import PARAMETER_ORDER
 
 DEFAULT_ROOT = Path("data")
 
-_DAILY_SQL = """
-SELECT CAST(hour_utc AS DATE) AS date,
+# QCVN 05:2023 1.3.8 defines a 24-hour average over "one day and night", and the
+# stations report in Vietnam time. Bucketing by the UTC date made every "day"
+# run 07:00-07:00 ICT, so a 24 h mean was compared to a limit meant for a
+# different 24 hours. `hour_utc` is TIMESTAMP WITH TIME ZONE, so one `AT TIME
+# ZONE` converts it to the local wall clock and CAST to DATE yields the ICT day.
+ICT = ZoneInfo("Asia/Ho_Chi_Minh")
+_LOCAL_DATE = "CAST(hour_utc AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)"
+_LOCAL_HOUR = "EXTRACT(hour FROM (hour_utc AT TIME ZONE 'Asia/Ho_Chi_Minh'))"
+
+_DAILY_SQL = f"""
+SELECT {_LOCAL_DATE} AS date,
        city,
        parameter,
        avg(value_clean) AS mean_ugm3,
@@ -63,7 +73,7 @@ ORDER BY city, station_id, parameter
 
 # 24h mean needs 24 hourly values spanning exactly 23 h; a day contributes its
 # last qualifying hour, so a station-day is counted once.
-_EXCEEDANCE_SQL = """
+_EXCEEDANCE_SQL = f"""
 WITH hourly AS (
     SELECT city, station_id, parameter, hour_utc, value_clean
     FROM curated
@@ -72,7 +82,7 @@ WITH hourly AS (
     -- The store carries a gap-filled row per expected hour, so a 24-row window
     -- is 24 clock hours and the coverage test is on non-null clean values.
     SELECT city, station_id, parameter, hour_utc,
-           CAST(hour_utc AS DATE) AS d,
+           {_LOCAL_DATE} AS d,
            avg(value_clean) OVER w AS m24,
            count(value_clean) OVER w AS n24,
            date_diff('hour', min(hour_utc) OVER w, hour_utc) AS span_h
@@ -80,12 +90,12 @@ WITH hourly AS (
     WINDOW w AS (PARTITION BY city, station_id, parameter ORDER BY hour_utc
                  ROWS BETWEEN 23 PRECEDING AND CURRENT ROW)
 ), full_days AS (
-    -- A 24 h mean is attributed to the date its window ENDS on, so the window
-    -- must end at the last hour of that date. Without this, a station whose day
-    -- ends early had a mostly-previous-day window labelled as today: 17 of 393
-    -- station-days in the shipped store. Today is then honestly absent until it
-    -- completes, rather than appearing with a partial mean.
-    SELECT * FROM rolled WHERE span_h = 23 AND n24 >= 18 AND EXTRACT(hour FROM hour_utc) = 23
+    -- A 24 h mean is attributed to the local date its window ENDS on, so the
+    -- window must end at hour 23 of that ICT date. Without this, a station whose
+    -- day ends early had a mostly-previous-day window labelled as today: 17 of
+    -- 393 station-days in the shipped store. Today is then honestly absent until
+    -- it completes, rather than appearing with a partial mean.
+    SELECT * FROM rolled WHERE span_h = 23 AND n24 >= 18 AND {_LOCAL_HOUR} = 23
 ), day_last AS (
     SELECT *, row_number() OVER (PARTITION BY city, station_id, parameter, d
                                 ORDER BY hour_utc DESC) AS rn
@@ -109,9 +119,15 @@ ORDER BY city, parameter
 
 
 def _window(days: int, today: date) -> tuple[datetime, datetime]:
-    """Half-open [start, end) over the trailing `days` calendar days, UTC."""
-    start = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=UTC)
-    return start, datetime.combine(today + timedelta(days=1), time.min, tzinfo=UTC)
+    """Half-open [start, end) covering `days` ICT calendar days.
+
+    The bounds are converted from local midnight back to UTC instants, so the
+    window contains whole local days. A UTC-midnight window would clip the first
+    seven hours of its first day and the last seven of its last.
+    """
+    start_local = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=ICT)
+    end_local = datetime.combine(today + timedelta(days=1), time.min, tzinfo=ICT)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
 # A 7-day rolling mean answers a different question from the 24 h limits: it is
@@ -126,7 +142,10 @@ WITH hourly AS (
     WHERE hour_utc >= ? AND hour_utc < ? AND parameter = ?
 ), rolled AS (
     SELECT city, station_id, hour_utc,
-           CAST(hour_utc AS TIMESTAMP) AS ts,
+           -- Keep TIMESTAMPTZ: casting to a naive TIMESTAMP would make the
+           -- later `AT TIME ZONE` reinterpret the UTC wall clock as ICT and
+           -- shift the day the wrong way by seven hours.
+           hour_utc AS ts,
            avg(value_clean) OVER w AS rolling7_ugm3,
            count(value_clean) OVER w AS n7
     FROM hourly
@@ -138,17 +157,20 @@ WITH hourly AS (
 ), last_of_day AS (
     SELECT *,
            row_number() OVER (
-               PARTITION BY city, station_id, CAST(ts AS DATE) ORDER BY ts DESC
+               PARTITION BY city, station_id,
+                            CAST(ts AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)
+               ORDER BY ts DESC
            ) AS rn
     FROM rolled
 )
-SELECT t.city, t.station_id, CAST(t.ts AS DATE) AS day,
+SELECT t.city, t.station_id,
+       CAST(t.ts AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE) AS day,
        t.rolling7_ugm3, t.n7,
        lmt.qcvn_annual, lmt.who_annual,
        t.rolling7_ugm3 > lmt.qcvn_annual AS over_qcvn_annual,
        t.rolling7_ugm3 > lmt.who_annual  AS over_who_annual
 FROM last_of_day t
-JOIN limits lmt ON lmt.parameter = ? AND lmt.d = CAST(t.ts AS DATE)
+JOIN limits lmt ON lmt.parameter = ? AND lmt.d = CAST(t.ts AT TIME ZONE 'Asia/Ho_Chi_Minh' AS DATE)
 -- 96 of the 168 hours in the window: a rolling mean built from under 4 days of
 -- a 7-day window is not a 7-day mean.
 WHERE t.rn = 1 AND t.n7 >= 96

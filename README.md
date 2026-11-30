@@ -20,17 +20,17 @@ reporting in that window.
 
 | City | Pollutant | Days evaluated | Over QCVN 24 h | Over WHO 24 h | 90-day mean ratio vs QCVN |
 |---|---|---|---|---|---|
-| Hanoi | PM10 | 89 | **10** | **67** | 0.60× |
-| Hanoi | PM2.5 | 89 | **39** | **86** | 0.82× |
-| Ho Chi Minh City | PM2.5 | 89 | **9** | **87** | 0.71× |
+| Hanoi | PM10 | 90 | **11** | **66** | 0.60× |
+| Hanoi | PM2.5 | 90 | **38** | **86** | 0.83× |
+| Ho Chi Minh City | PM2.5 | 90 | **6** | **87** | 0.71× |
 
 7-day rolling mean per station, graded against the **annual** guidelines
 (sustained exposure, not daily peaks):
 
 | City | Station-days | Above QCVN annual (25 µg/m³) | Above WHO annual (5 µg/m³) | Worst 7-day mean |
 |---|---|---|---|---|
-| Hanoi | 272 | **85.3%** | **100.0%** | 81.4 µg/m³ |
-| Ho Chi Minh City | 103 | **95.1%** | **100.0%** | 50.7 µg/m³ |
+| Hanoi | 271 | **84.1%** | **100.0%** | 81.3 µg/m³ |
+| Ho Chi Minh City | 103 | **96.1%** | **100.0%** | 49.9 µg/m³ |
 <!-- RESULTS:END -->
 
 ### Sustained exposure, not just daily peaks
@@ -125,8 +125,8 @@ an hour with no error surfacing. Isolated in `align.py` and pinned by tests.
 | **Normalise** | Units harmonised to µg/m³ at 25 °C / 1 atm, the reference state QCVN uses. ppm and ppb convert by molar mass; an unrecognised unit becomes null instead of being assumed. |
 | **Align** | Everything re-keyed to the UTC hour start before any join. |
 | **QA/QC** | Five rules per reading, flags stored alongside the value — no row is silently dropped. |
-| **Benchmark** | 24 h means against QCVN 05:2023 and WHO 2021, with the limit resolved per date. |
-| **Load** | Parquet, partitioned `city=<key>/part-<YYYY-MM>.parquet`, zstd. Upserts on `(city, station_id, parameter, hour_utc)`, so a re-run is idempotent. |
+| **Benchmark** | 24 h means against QCVN 05:2023 and WHO 2021, with the limit resolved per date. Days are **ICT calendar days** (`Asia/Ho_Chi_Minh`), so a 24 h mean covers one local day and night as QCVN 1.3.8 defines it, not a 07:00–07:00 window. |
+| **Load** | Parquet, partitioned `city=<key>/part-<YYYY-MM>.parquet`, zstd. Upserts on `(city, station_id, parameter, hour_utc)`, so a re-run replaces the hours it refetches instead of duplicating them. Weather takes the newest **non-null** value per column, so a partial Open-Meteo response cannot null a reading an earlier run already stored. |
 | **Report** | DuckDB SQL over the Parquet files produces daily means, per-station quality and coverage, and exceedance counts. |
 
 ## QA/QC rules
@@ -237,7 +237,7 @@ OpenAQ's free tier of 2000 requests/hour.
 ## Testing
 
 ```bash
-uv run pytest -q       # 71 tests
+uv run pytest -q       # 84 tests
 ```
 
 The tests pin the boundaries that are easy to get quietly wrong: stuck detection
