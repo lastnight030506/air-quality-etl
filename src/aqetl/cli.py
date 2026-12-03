@@ -2,16 +2,23 @@
 
 `run` spends API calls, `report` does not; the split exists so the README can be
 refreshed from the committed store without touching a rate-limited free tier.
+
+Logging contract
+----------------
+Stage progress and failures go through `aqetl.log` (stderr), which emits JSON
+when `AQETL_LOG_JSON=1`. The `probe` and `discover` subcommands still print to
+stdout on purpose: their output IS the deliverable -- a `ST|`/`LOC|` row per
+station or locality, and a verbose dump of raw API responses. Wrapping those in
+JSON log records would break the pipe the command exists for.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
-from . import align, chart, qaqc, report, storage, units
+from . import align, chart, log, qaqc, raw, report, storage, units, warehouse
 from .config import CITIES, OPENAQ_BASE, PARAMETERS, City
 from .schema import QC_FLAG_COLUMNS, empty_weather
 
@@ -37,8 +44,13 @@ def _cities(value: str) -> tuple[City, ...]:
     return tuple(known[key] for key in keys)
 
 
-def _log(stage: str, detail: str) -> None:
-    print(f"{stage:<12} {detail}")
+def _log(stage: str, detail: str, **fields: object) -> None:
+    """Emit a stage event on the `aqetl` logger.
+
+    `fields` become JSON members in `AQETL_LOG_JSON=1` mode, so a row count or a
+    failure class is greppable instead of buried in prose.
+    """
+    log.get().info(detail, extra={"stage": stage, **fields})
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -59,36 +71,47 @@ def _run(args: argparse.Namespace) -> int:
     # discard observations we already paid API calls for.
     try:
         weather = fetch_weather(args.since, args.until, cities=args.cities)
-        _log("weather", f"{len(weather)} rows")
+        _log("weather", f"{len(weather)} rows", rows=len(weather), status="ok")
+        weather_status, weather_error = ("ok", None) if not weather.is_empty() else (
+            "empty",
+            None,
+        )
     except Exception as exc:
-        _log("weather", f"unavailable ({exc.__class__.__name__}: {exc}) — continuing")
+        _log(
+            "weather",
+            f"unavailable ({exc.__class__.__name__}: {exc}) — continuing",
+            status="unavailable",
+            error_type=exc.__class__.__name__,
+        )
         weather = empty_weather()
+        weather_status, weather_error = "unavailable", f"{exc.__class__.__name__}: {exc}"
 
-    raw = fetch_all(start, end, cities=args.cities)
-    _log("extract", f"{len(raw)} rows")
-    if raw.is_empty():
+    raw_rows = fetch_all(start, end, cities=args.cities)
+    _log("extract", f"{len(raw_rows)} rows", rows=len(raw_rows))
+    if raw_rows.is_empty():
         # Committing empty reports would look like a healthy run and erase the
         # evidence that the extract failed. Fail loudly instead.
-        print(
+        log.get().error(
             "aqetl run: extract returned no rows. Either the API key lacks access, "
             "no station in range reports the configured parameters, or the query "
             "shape is wrong. Nothing was written.",
-            file=sys.stderr,
+            extra={"stage": "extract", "rows": 0},
         )
         return 1
 
-    observed = units.to_ugm3(raw)
+    observed = units.to_ugm3(raw_rows)
     observed = fill_gaps(observed, start, end)
-    _log("gaps", f"{len(observed)} rows")
+    _log("gaps", f"{len(observed)} rows", rows=len(observed))
 
     curated = qaqc.apply_all(observed)
+    qc_counts = {name: int(curated[name].sum() or 0) for name in QC_FLAG_COLUMNS}
     counts = ", ".join(
-        f"{name.removeprefix('qc_')}={curated[name].sum()}" for name in QC_FLAG_COLUMNS
+        f"{name.removeprefix('qc_')}={qc_counts[name]}" for name in QC_FLAG_COLUMNS
     )
-    _log("qc", f"{len(curated)} rows ({counts})")
+    _log("qc", f"{len(curated)} rows ({counts})", rows=len(curated), **qc_counts)
 
     joined = align.join_weather(curated, weather)
-    _log("align", f"{len(joined)} rows")
+    _log("align", f"{len(joined)} rows", rows=len(joined))
 
     if args.dry_run:
         # Report is an aggregation step, so dry-run can still show its counts
@@ -103,9 +126,37 @@ def _run(args: argparse.Namespace) -> int:
         return 0
 
     paths = storage.write_curated(joined, ROOT)
-    _log("load", f"{len(joined)} rows to {len(paths)} files")
+    _log("load", f"{len(joined)} rows to {len(paths)} files", rows=len(joined), files=len(paths))
     storage.write_weather(weather, ROOT)
     _log("prune", f"{len(storage.prune(ROOT))} files removed")
+
+    # Raw lands AFTER the curated write: the manifest describes what was
+    # persisted, and a crash before this point leaves no manifest claiming a run
+    # that never completed.
+    manifest = raw.write_raw(
+        raw_rows,
+        weather,
+        root=Path(args.raw_dir) if args.raw_dir else raw.RAW_DIR,
+        counts=raw.RunCounts(
+            extracted=len(raw_rows),
+            after_gaps=len(observed),
+            curated=len(joined),
+            weather_rows=len(weather),
+            qc_counts=qc_counts,
+        ),
+        window={"since": args.since.isoformat(), "until": args.until.isoformat()},
+        weather_status=weather_status,
+        weather_error=weather_error,
+    )
+    _log("raw", f"run={manifest['run_id']} manifest written", run_id=manifest["run_id"])
+
+    counts_wh = warehouse.build(warehouse.connect(ROOT), ROOT)
+    _log(
+        "warehouse",
+        " ".join(f"{name}={n}" for name, n in counts_wh.items()),
+        **counts_wh,
+    )
+
     _report()
     return 0
 
@@ -145,9 +196,9 @@ def _discover(args: argparse.Namespace) -> int:
                     continue
                 coords = loc.get("coordinates") or {}
                 hits = sorted({
-                    PARAMETERS[(s.get("parameter") or {}).get("id")]
+                    PARAMETERS[pid]
                     for s in (loc.get("sensors") or [])
-                    if (s.get("parameter") or {}).get("id") in PARAMETERS
+                    if (pid := (s.get("parameter") or {}).get("id")) in PARAMETERS
                 })
                 print(
                     "ST|{}|{}|{:.3f},{:.3f}|{}|{}".format(
@@ -171,7 +222,10 @@ def _discover(args: argparse.Namespace) -> int:
                 break
             page += 1
 
-    print(f"localities with a station reporting in the last {args.days} days:")
+    log.get("discover").info(
+        f"localities with a station reporting in the last {args.days} days:",
+        extra={"stage": "discover", "days": args.days, "fetched": fetched},
+    )
     for name, count in localities.most_common():
         print(
             "LOC|{}|{}|{}|{}".format(
@@ -181,8 +235,16 @@ def _discover(args: argparse.Namespace) -> int:
                 ",".join(sorted(params[name])) or "none",
             )
         )
-    print(f"  [diag] pages={page} fetched={fetched} recent={sum(localities.values())} "
-          f"max_datetimeLast={max((x for x in all_last if x), default='none')}")
+    log.get("discover").info(
+        f"  [diag] pages={page} fetched={fetched} recent={sum(localities.values())} "
+        f"max_datetimeLast={max((x for x in all_last if x), default='none')}",
+        extra={
+            "stage": "discover",
+            "pages": page,
+            "fetched": fetched,
+            "recent": sum(localities.values()),
+        },
+    )
     return 0
 
 
@@ -212,7 +274,7 @@ def _probe(args: argparse.Namespace) -> int:
     from .openaq import _request, fetch_locations
     from .openmeteo import ARCHIVE_URL, FORECAST_URL
 
-    print("== network ==")
+    log.get("probe").info("== network ==", extra={"stage": "network"})
     for label, url in (("archive", ARCHIVE_URL), ("forecast", FORECAST_URL)):
         started = perf_counter()
         try:
@@ -229,7 +291,10 @@ def _probe(args: argparse.Namespace) -> int:
 
     # The bare-request test above passes in CI while the pipeline fails, so the
     # gap is somewhere in fetch_city. Exercise it exactly as the pipeline does.
-    print("== openmeteo.fetch_all, as the pipeline calls it ==")
+    log.get("probe").info(
+        "== openmeteo.fetch_all, as the pipeline calls it ==",
+        extra={"stage": "openmeteo"},
+    )
     from .openmeteo import fetch_all as fetch_meteo_all
 
     started = perf_counter()
@@ -249,7 +314,10 @@ def _probe(args: argparse.Namespace) -> int:
             try:
                 locations = fetch_locations(client, city)
             except Exception as exc:  # noqa: BLE001 - this command is diagnostic
-                print(f"{city.key}: locations call failed: {exc}")
+                log.get("probe").warning(
+                    f"{city.key}: locations call failed: {exc}",
+                    extra={"stage": "probe", "city": city.key},
+                )
                 continue
             with_target = []
             print(f"\n== {city.key} == locations in range: {len(locations)}")
@@ -321,6 +389,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--until", type=_parse_date, default=date.today())
     run.add_argument("--cities", type=_cities, default=CITIES)
     run.add_argument("--dry-run", action="store_true")
+    run.add_argument(
+        "--raw-dir",
+        default=None,
+        help=f"immutable raw landing directory (default: {raw.RAW_DIR})",
+    )
 
     sub.add_parser("report", help="rebuild reports and chart from stored parquet")
 
@@ -337,8 +410,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    log.setup()
     if args.command == "run" and args.since > args.until:
-        print("--since is after --until", file=sys.stderr)
+        log.get().error(
+            "--since is after --until",
+            extra={"stage": "run", "since": str(args.since), "until": str(args.until)},
+        )
         return 1
     try:
         if args.command == "run":
@@ -349,7 +426,10 @@ def main(argv: list[str] | None = None) -> int:
             return _discover(args)
         return _report()
     except Exception as exc:  # the workflow wants a legible one-line failure
-        print(f"aqetl {args.command}: {exc}", file=sys.stderr)
+        log.get().error(
+            f"aqetl {args.command}: {exc}",
+            extra={"stage": args.command, "error_type": type(exc).__name__},
+        )
         return 1
 
 

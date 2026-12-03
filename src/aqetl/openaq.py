@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 import httpx
 import polars as pl
 
-from . import align, schema
+from . import align, log, schema
 from .config import (
     CITIES,
     OPENAQ_BASE,
@@ -244,12 +244,19 @@ def fetch_city(
     # Per-city visibility: a silent zero here is the difference between "the
     # city has no stations" and "our query is wrong", and the run log is the
     # only place that distinction can be recovered later.
-    print(
+    log.get("openaq").info(
         f"  {city.key:8} locations={len(all_locations)}"
         f" with_target_sensors={len(stations)} live_in_window={len(live)}"
         f" newest={_last_seen(stations[0][0]) if stations else 'none'}"
         f" taking={min(len(live), max_stations)}",
-        flush=True,
+        extra={
+            "stage": "extract",
+            "city": city.key,
+            "locations": len(all_locations),
+            "with_target_sensors": len(stations),
+            "live_in_window": len(live),
+            "taking": min(len(live), max_stations),
+        },
     )
 
     rows = []

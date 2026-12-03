@@ -1,0 +1,45 @@
+name: CI
+
+# Gates a change before it merges. The scheduled ETL is a separate workflow
+# (etl.yml) because it spends API calls, commits data, and must never be the
+# thing that tells you your code is broken.
+on:
+  push:
+  pull_request:
+
+concurrency:
+  # A superseded run tells you nothing; cancel it and keep the runner pool free.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # --frozen makes the lockfile authoritative: a dependency edited in
+      # pyproject.toml without regenerating uv.lock fails here instead of
+      # silently resolving something else on the runner.
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check src tests
+
+      - name: Type-check
+        run: uv run mypy
+
+      # The floor (fail_under) lives in pyproject.toml, so this command and
+      # `make cov` cannot disagree about what "covered" means.
+      - name: Test with coverage
+        run: uv run pytest --cov=aqetl --cov-report=term-missing

@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import polars as pl
 
-from . import align, schema
+from . import align, log, schema
 from .config import CITIES, City
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
@@ -47,10 +47,15 @@ def _get_with_retry(client: httpx.Client, url: str, params: dict) -> httpx.Respo
             return response
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
             last = exc
-            print(
-                f"    weather attempt {attempt + 1}/{_ATTEMPTS} failed: "
+            log.get("openmeteo").warning(
+                f"weather attempt {attempt + 1}/{_ATTEMPTS} failed: "
                 f"{type(exc).__name__}: {exc}",
-                flush=True,
+                extra={
+                    "stage": "weather",
+                    "attempt": attempt + 1,
+                    "attempts": _ATTEMPTS,
+                    "error_type": type(exc).__name__,
+                },
             )
             if attempt < _ATTEMPTS - 1:
                 sleep(_BACKOFF_S * (attempt + 1))

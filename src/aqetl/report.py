@@ -8,6 +8,7 @@ refresh the README without touching the API.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -246,7 +247,9 @@ EXCEEDANCE_SCHEMA = {
 }
 
 
-def _conform(frame: pl.DataFrame, contract: dict[str, pl.DataType]) -> pl.DataFrame:
+def _conform(
+    frame: pl.DataFrame, contract: Mapping[str, type[pl.DataType] | pl.DataType]
+) -> pl.DataFrame:
     return frame.select(pl.col(name).cast(dtype) for name, dtype in contract.items())
 
 

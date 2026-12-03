@@ -55,14 +55,21 @@ def fill_gaps(df: pl.DataFrame, start: datetime, end: datetime) -> pl.DataFrame:
         received = group.filter(pl.col("value_raw").is_not_null())
         if received.is_empty():
             continue
-        spine_start = max(start, received["hour_utc"].min())
+        # `.min()`/`.max()` are Optional because a column may be all-null. This
+        # frame is non-empty and `hour_utc` is a spine column, so a None here
+        # means the store is corrupt; failing beats inventing a window.
+        first_seen = received["hour_utc"].min()
+        last_seen = received["hour_utc"].max()
+        if not isinstance(first_seen, datetime) or not isinstance(last_seen, datetime):
+            raise TypeError(f"hour_utc is incomplete for {parameter!r} in {city!r}")
+        spine_start = max(start, first_seen)
         # Bounded by the station's own last reading, which also makes future
         # hours impossible. A station that stopped in September would otherwise
         # be charged with three months of "missing" through today, which is not
         # a gap — it is a retired station, and it swamped the coverage figure
         # for the stations that are actually live. The cost is that a trailing
         # outage is not counted; `datetimeLast` in the extract log shows that.
-        spine_end = min(received["hour_utc"].max(), end - timedelta(hours=1))
+        spine_end = min(last_seen, end - timedelta(hours=1))
         if spine_end < spine_start:
             continue
         spine = align.hourly_spine(spine_start, spine_end, city, station_id, parameter)

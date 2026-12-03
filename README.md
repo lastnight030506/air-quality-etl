@@ -15,22 +15,11 @@ by **DuckDB**, and refreshes the chart below. No local machine involved.
 ## What it found
 
 <!-- RESULTS:START -->
-Rolling 90-day window ending **2026-12-02**, from the stations
+Rolling 90-day window ending **2026-12-03**, from the stations
 reporting in that window.
 
 | City | Pollutant | Days evaluated | Over QCVN 24 h | Over WHO 24 h | 90-day mean ratio vs QCVN |
 |---|---|---|---|---|---|
-| Hanoi | PM10 | 89 | **13** | **65** | 0.62× |
-| Hanoi | PM2.5 | 89 | **40** | **85** | 0.85× |
-| Ho Chi Minh City | PM2.5 | 89 | **6** | **86** | 0.71× |
-
-7-day rolling mean per station, graded against the **annual** guidelines
-(sustained exposure, not daily peaks):
-
-| City | Station-days | Above QCVN annual (25 µg/m³) | Above WHO annual (5 µg/m³) | Worst 7-day mean |
-|---|---|---|---|---|
-| Hanoi | 274 | **83.2%** | **100.0%** | 95.4 µg/m³ |
-| Ho Chi Minh City | 106 | **97.2%** | **100.0%** | 49.9 µg/m³ |
 <!-- RESULTS:END -->
 
 ### Sustained exposure, not just daily peaks
@@ -182,11 +171,49 @@ data/
   curated/city=hanoi/part-2026-11.parquet     # one row per station/parameter/hour,
                                               #   incl. temp/humidity/wind/rain
   weather/city=hanoi/part-2026-11.parquet     # the met series on its own
+  raw/run=2026-11-23T07-19-00Z/               # immutable: what the API returned
+    extract.parquet                           #   byte-for-byte, never rewritten
+    weather.parquet
+    manifest.json                             #   counts, QC histogram, hashes
+                                              #   (gitignored; uploaded as a CI
+                                              #    artifact, 30-day retention)
   reports/daily.parquet                       # 30-day daily means
   reports/station_qc.parquet                  # quality + coverage per station
   reports/exceedance.parquet                  # days over QCVN / WHO
   reports/rolling.parquet                     # 7-day rolling mean per station
 charts/aq-30d.png
+```
+
+### Raw layer, and why it exists
+
+`data/curated/` is mutable by design: a re-run inside the retention window
+reclaims the same hours, and QA/QC rules improve over time. That is exactly why
+it cannot serve as evidence. When a published number looks wrong six weeks
+later, the question is *what did the API actually return*, and the curated store
+only holds the latest interpretation of it.
+
+So every run lands its extract under `data/raw/run=<timestamp>/`, and those
+files are never rewritten — a run directory that already exists is refused
+rather than merged. `manifest.json` is written **last**, so its presence means
+the run finished. It records the stage counts, the per-flag QC histogram,
+whether weather arrived, and the SHA-256 of each landed file:
+
+`data/raw/` is **gitignored**. The directory is append-only by construction — a
+new one appears twice a day — so tracking it would add roughly 730 snapshots a
+year to Git history for data that already exists in the curated store's source.
+The scheduled workflow uploads it as a build artifact with a 30-day retention
+window instead, which is where a run snapshot is retrieved from.
+
+```json
+{
+  "schema_version": "raw-manifest.v1",
+  "run_id": "2026-11-23T07-19-00Z",
+  "row_counts": {"extracted_rows": 2364, "after_gap_fill_rows": 2418,
+                 "curated_rows": 2418, "weather_rows": 4800},
+  "qc_counts": {"qc_stuck": 12, "qc_spike": 4, "qc_missing": 54},
+  "weather": {"status": "ok", "rows": 4800, "error": null},
+  "files": {"extract.parquet": "9f2c…", "weather.parquet": "1a7b…"}
+}
 ```
 
 Weather is denormalised onto every reading, so pollution can be stratified by
@@ -220,6 +247,31 @@ print(duckdb.sql('''
 "
 ```
 
+## Analytical warehouse
+
+`src/aqetl/warehouse.py` builds a star schema over the same Parquet store, so
+there is one set of names to query and to test instead of ad-hoc SQL scattered
+through the report layer:
+
+| View | Grain |
+|---|---|
+| `dim_station` | one row per `(city, station_id, parameter)` |
+| `dim_standard` | QCVN / WHO limits, dated (`effective_from` / `effective_to`) |
+| `dim_date` | calendar spine |
+| `fct_hourly_reading` | the fact: every curated hour, with its QC flags and weather |
+| `mart_daily_exceedance` | daily means joined to the limit in force that day |
+
+These are **views, not tables**. The Parquet store stays the single source of
+truth, so the warehouse cannot drift from the data it describes. `dim_standard`
+is generated from `standards.py`, which is why the PM2.5 change to 45 µg/m³ on
+2026-01-01 applies to the warehouse, the report and the tests at once rather
+than being restated in three places.
+
+`mart_daily_exceedance` is asserted equal to `report.build_daily` in the test
+suite: the warehouse has to reproduce the published numbers, not merely
+resemble them. `warehouse.assert_keys` gates the invariants a bad join would
+break — unique keys, no overlapping limit windows, no orphan fact rows.
+
 ## Run locally
 
 ```bash
@@ -228,8 +280,23 @@ export OPENAQ_API_KEY=...          # free: https://explore.openaq.org/register
 uv run python -m aqetl run --since 2026-08-18
 uv run python -m aqetl report      # rebuild reports, chart and README tables
 uv run python -m aqetl probe       # print what the API returns per city
-uv run pytest -q
+make check                         # lint + types + tests with coverage
 ```
+
+`make check` is the gate CI runs; `make lint`, `make types` and `make cov` run
+the pieces individually. Logs are structured — set `AQETL_LOG_JSON=1` for one
+JSON object per line. The `probe` and `discover` subcommands still print human
+reports to stdout on purpose: that output is the deliverable.
+
+A container is included:
+
+```bash
+docker build -t aqetl .
+docker run --rm -e OPENAQ_API_KEY -v "$PWD/data:/app/data" aqetl run --since 2026-11-01
+```
+
+It runs as an unprivileged user (uid 1000), so a bind-mounted `data/` must be
+writable by that uid.
 
 A 90-day backfill for both cities is a few hundred requests, comfortably inside
 OpenAQ's free tier of 2000 requests/hour.
@@ -237,7 +304,8 @@ OpenAQ's free tier of 2000 requests/hour.
 ## Testing
 
 ```bash
-uv run pytest -q       # 84 tests
+make check             # ruff + mypy + pytest --cov (coverage floor: 84%)
+uv run pytest -q       # 135 tests
 ```
 
 The tests pin the boundaries that are easy to get quietly wrong: stuck detection

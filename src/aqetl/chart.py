@@ -59,21 +59,24 @@ def _top(ax: plt.Axes, daily: pl.DataFrame, today: date) -> None:
             xy=(0.0, -0.16), xycoords="axes fraction",
             fontsize=7.5, color="#8A5A00", ha="left",
         )
-    ax.axhline(
-        standards.qcvn_24h("pm25", today),
-        color=BENCH_COLOUR,
-        linestyle="--",
-        linewidth=1.1,
-        label=f"QCVN 05:2023 24h ({standards.qcvn_24h('pm25', today):g} µg/m³)",
-    )
+    qcvn = standards.qcvn_24h("pm25", today)
+    if qcvn is not None:
+        ax.axhline(
+            qcvn,
+            color=BENCH_COLOUR,
+            linestyle="--",
+            linewidth=1.1,
+            label=f"QCVN 05:2023 24h ({qcvn:g} µg/m³)",
+        )
     who = standards.who_24h("pm25")
-    ax.axhline(
-        who,
-        color=WHO_COLOUR,
-        linestyle=":",
-        linewidth=1.1,
-        label=f"WHO 2021 24h ({who:g} µg/m³)",
-    )
+    if who is not None:
+        ax.axhline(
+            who,
+            color=WHO_COLOUR,
+            linestyle=":",
+            linewidth=1.1,
+            label=f"WHO 2021 24h ({who:g} µg/m³)",
+        )
     ax.set_title("Daily mean PM2.5, last 30 days", loc="left", fontsize=12, fontweight="bold")
     ax.set_ylabel("µg/m³")
     ax.grid(axis="y", color="#DDDDDD", linewidth=0.7)

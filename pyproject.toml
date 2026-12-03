@@ -11,7 +11,12 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.7"]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=5.0",
+    "mypy>=1.11",
+    "ruff>=0.7",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -22,6 +27,45 @@ packages = ["src/aqetl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["src/aqetl"]
+
+[tool.coverage.report]
+# The `probe` and `discover` subcommands are operator diagnostics that talk to
+# live APIs; they are exercised by hand, not by CI, and counting them would
+# make the floor a fiction. `__main__.py` is a two-line shim.
+omit = [
+    "src/aqetl/__main__.py",
+]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+# Measured at 85%; the floor sits a point below so a harmless refactor does not
+# fail the build, while a real regression (an untested stage) does.
+fail_under = 84
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/aqetl"]
+# The chart and report layers lean on matplotlib and DuckDB, neither of which
+# ships type information complete enough to be useful here; the boundary is
+# checked, the vendor internals are not.
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+no_implicit_optional = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+# The API payloads are heterogeneous JSON dicts by nature. Annotating every
+# access would be noise; the parsers are covered by tests instead.
+module = ["aqetl.openaq", "aqetl.openmeteo"]
+disallow_untyped_defs = false
+check_untyped_defs = true
 
 [tool.ruff]
 line-length = 100

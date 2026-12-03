@@ -45,6 +45,20 @@ jobs:
           # stateless, and 90 days re-fetch is cheap enough on the free tier.
           uv run python -m aqetl run --since "$(date -u -d '90 days ago' +%F)"
 
+      # The raw landing zone is the audit trail for one run, not repository
+      # content: data/raw/ is gitignored because tracking it would append a new
+      # snapshot twice a day, forever. It is kept here instead, with a retention
+      # window, so a published number can still be traced back to the exact API
+      # response after the fact.
+      - name: Upload raw snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-${{ github.run_id }}
+          path: data/raw/
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Commit updated data and chart
         run: |
           git config user.name  "github-actions[bot]"
