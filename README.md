@@ -20,9 +20,9 @@ reporting in that window.
 
 | City | Pollutant | Days evaluated | Over QCVN 24 h | Over WHO 24 h | 90-day mean ratio vs QCVN |
 |---|---|---|---|---|---|
-| Hanoi | PM10 | 89 | **14** | **67** | 0.64× |
-| Hanoi | PM2.5 | 89 | **41** | **85** | 0.86× |
-| Ho Chi Minh City | PM2.5 | 89 | **7** | **86** | 0.71× |
+| Hanoi | PM10 | 90 | **14** | **68** | 0.64× |
+| Hanoi | PM2.5 | 90 | **41** | **86** | 0.86× |
+| Ho Chi Minh City | PM2.5 | 90 | **7** | **87** | 0.71× |
 
 7-day rolling mean per station, graded against the **annual** guidelines
 (sustained exposure, not daily peaks):
