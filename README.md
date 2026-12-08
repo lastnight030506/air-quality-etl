@@ -15,7 +15,7 @@ by **DuckDB**, and refreshes the chart below. No local machine involved.
 ## What it found
 
 <!-- RESULTS:START -->
-Rolling 90-day window ending **2026-12-07**, from the stations
+Rolling 90-day window ending **2026-12-08**, from the stations
 reporting in that window.
 
 | City | Pollutant | Days evaluated | Over QCVN 24 h | Over WHO 24 h | 90-day mean ratio vs QCVN |
@@ -29,8 +29,8 @@ reporting in that window.
 
 | City | Station-days | Above QCVN annual (25 µg/m³) | Above WHO annual (5 µg/m³) | Worst 7-day mean |
 |---|---|---|---|---|
-| Hanoi | 279 | **81.7%** | **100.0%** | 95.7 µg/m³ |
-| Ho Chi Minh City | 111 | **97.3%** | **100.0%** | 49.9 µg/m³ |
+| Hanoi | 278 | **81.7%** | **100.0%** | 95.7 µg/m³ |
+| Ho Chi Minh City | 112 | **97.3%** | **100.0%** | 49.9 µg/m³ |
 <!-- RESULTS:END -->
 
 ### Sustained exposure, not just daily peaks
