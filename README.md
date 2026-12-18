@@ -29,7 +29,7 @@ reporting in that window.
 
 | City | Station-days | Above QCVN annual (25 µg/m³) | Above WHO annual (5 µg/m³) | Worst 7-day mean |
 |---|---|---|---|---|
-| Hanoi | 291 | **78.0%** | **100.0%** | 95.7 µg/m³ |
+| Hanoi | 292 | **78.1%** | **100.0%** | 95.7 µg/m³ |
 | Ho Chi Minh City | 116 | **87.1%** | **100.0%** | 39.0 µg/m³ |
 <!-- RESULTS:END -->
 
