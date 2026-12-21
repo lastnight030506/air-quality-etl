@@ -15,13 +15,13 @@ by **DuckDB**, and refreshes the chart below. No local machine involved.
 ## What it found
 
 <!-- RESULTS:START -->
-Rolling 90-day window ending **2026-12-20**, from the stations
+Rolling 90-day window ending **2026-12-21**, from the stations
 reporting in that window.
 
 | City | Pollutant | Days evaluated | Over QCVN 24 h | Over WHO 24 h | 90-day mean ratio vs QCVN |
 |---|---|---|---|---|---|
-| Hanoi | PM10 | 89 | **15** | **68** | 0.64× |
-| Hanoi | PM2.5 | 89 | **42** | **82** | 0.84× |
+| Hanoi | PM10 | 89 | **14** | **67** | 0.63× |
+| Hanoi | PM2.5 | 89 | **41** | **82** | 0.83× |
 | Ho Chi Minh City | PM2.5 | 89 | **4** | **86** | 0.66× |
 
 7-day rolling mean per station, graded against the **annual** guidelines
@@ -29,8 +29,8 @@ reporting in that window.
 
 | City | Station-days | Above QCVN annual (25 µg/m³) | Above WHO annual (5 µg/m³) | Worst 7-day mean |
 |---|---|---|---|---|
-| Hanoi | 292 | **76.0%** | **100.0%** | 95.7 µg/m³ |
-| Ho Chi Minh City | 118 | **86.4%** | **100.0%** | 39.0 µg/m³ |
+| Hanoi | 289 | **75.4%** | **100.0%** | 95.7 µg/m³ |
+| Ho Chi Minh City | 119 | **88.2%** | **100.0%** | 39.0 µg/m³ |
 <!-- RESULTS:END -->
 
 ### Sustained exposure, not just daily peaks
